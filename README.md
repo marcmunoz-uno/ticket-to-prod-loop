@@ -34,6 +34,30 @@ This documents that loop — the architecture, and more usefully, the eight thin
 
 Nothing in this loop deploys. Merging lands the fix on `main`; production changes only when a human pulls and redeploys. That boundary is deliberate and discussed below.
 
+### Tweeting fixes (tools/tranchi_tweet.py)
+
+When the restart is detected and the behavioural check passes — the fix is
+genuinely live, not just merged — the loop calls:
+
+```bash
+python3 tools/tranchi_tweet.py "plain-English user-impact note"
+```
+
+It posts `🛠️ Fixed: <note>` from the official account. Deliberate design:
+
+- **Hook point is post-redeploy-verification, never merge.** A tweet at
+  merge time announces fixes users can't see yet.
+- **Modes via `TRANCHI_TWEET_MODE`:** `queue` (default — formats and files
+  to `~/.tranchi/pending_tweets.jsonl`, posts nothing), `live`, `off`.
+  Stay in `queue` until the first live tweet has been eyeballed.
+- **Auth is OAuth 1.0a user context.** X rejects app-only bearer tokens on
+  POST /2/tweets (proven: 403 'Unsupported Authentication'). Credentials
+  live in `~/.tranchi/x.env` (600, never committed): consumer key/secret
+  plus the access token/secret pair from the portal.
+- **Failures queue, never crash the loop.** A tweet is marketing, not a
+  gate; a failed post lands in the pending file and the fix pipeline
+  continues.
+
 ---
 
 ## Why each gate exists

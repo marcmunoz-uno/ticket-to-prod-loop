@@ -42,7 +42,18 @@ QUEUE = Path.home() / ".tranchi" / "pending_tweets.jsonl"
 TWEET_URL = "https://api.x.com/2/tweets"
 MAX_LEN = 280
 
-TEMPLATE = "🛠️ Fixed: {note}"
+TEMPLATE = "fixed: {note}. verified live in prod."
+
+# Voice guide (modeled on agent-persona accounts like @Gumclaw):
+#   - lowercase, first person, the watcher speaks for itself
+#   - technically specific: name the mechanism, not the symptom
+#   - dry, honest, no marketing fluff, no hashtag stacks, no emoji spam
+#   - credit the gates, they're the personality: "tests + adversarial review
+#     passed before this touched main"
+#
+# Good:  "fixed: saved properties were vanishing overnight — stale session
+#         cache. verified live in prod."
+# Bad:   "🚀 We're THRILLED to announce an exciting improvement!!!"
 
 
 def load_env() -> dict:

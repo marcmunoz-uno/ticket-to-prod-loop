@@ -39,8 +39,10 @@ from pathlib import Path
 
 ENV_FILE = Path.home() / ".tranchi" / "x.env"
 QUEUE = Path.home() / ".tranchi" / "pending_tweets.jsonl"
+POSTED_LOG = Path.home() / ".tranchi" / "posted_tweets.jsonl"
 TWEET_URL = "https://api.x.com/2/tweets"
 MAX_LEN = 280
+DEDUPE_DAYS = 7
 
 TEMPLATE = "fixed: {note}. verified live in prod."
 
@@ -68,13 +70,16 @@ def load_env() -> dict:
 
 
 def format_tweet(note: str) -> str:
-    """One line, template applied, hard-capped at 280 without mid-word cuts."""
+    """One line, template applied, hard-capped at 280 without mid-word cuts.
+    A leading '>' marks freeform persona text — no 'fixed:' wrapper."""
     note = " ".join(note.split())  # collapse whitespace/newlines
-    text = TEMPLATE.format(note=note)
+    if note.startswith(">"):
+        text = note[1:].strip()
+    else:
+        text = TEMPLATE.format(note=note)
     if len(text) <= MAX_LEN:
         return text
-    room = MAX_LEN - len(TEMPLATE.format(note="")) - 1  # 1 for the ellipsis
-    return TEMPLATE.format(note=note[:room].rsplit(" ", 1)[0] + "…")
+    return text[:MAX_LEN - 1].rsplit(" ", 1)[0] + "…"
 
 
 def _pct(s: str) -> str:
@@ -164,6 +169,28 @@ def queue(text: str, reason: str) -> None:
                             "queued_at": time.time()}) + "\n")
 
 
+def is_duplicate(text: str) -> bool:
+    """Exact-text reposts within DEDUPE_DAYS are refused. A persona that
+    repeats itself reads as broken automation, not personality."""
+    if not POSTED_LOG.exists():
+        return False
+    cutoff = time.time() - DEDUPE_DAYS * 86400
+    for line in POSTED_LOG.read_text().splitlines():
+        try:
+            rec = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if rec.get("text") == text and rec.get("posted_at", 0) > cutoff:
+            return True
+    return False
+
+
+def log_posted(text: str, tweet_url: str) -> None:
+    with POSTED_LOG.open("a") as f:
+        f.write(json.dumps({"text": text, "url": tweet_url,
+                            "posted_at": time.time()}) + "\n")
+
+
 def main() -> int:
     import sys
     if len(sys.argv) < 2:
@@ -177,6 +204,9 @@ def main() -> int:
     if mode == "off":
         print("tweet suppressed (TRANCHI_TWEET_MODE=off)")
         return 0
+    if mode == "live" and is_duplicate(text):
+        print(f"skipped: identical text posted within {DEDUPE_DAYS}d")
+        return 0
 
     have_user_ctx = (bool(env.get("X_ACCESS_TOKEN") and env.get("X_ACCESS_SECRET"))
                      or _xurl_authed())
@@ -184,7 +214,9 @@ def main() -> int:
         result = post_tweet(text, env)
         if result["posted"]:
             tweet_id = result["response"].get("data", {}).get("id")
-            print(f"posted: https://x.com/i/status/{tweet_id}")
+            url = f"https://x.com/TranchiAI/status/{tweet_id}"
+            log_posted(text, url)
+            print(f"posted: {url}")
             return 0
         queue(text, f"post failed: HTTP {result['status']}")
         print(f"post failed (HTTP {result['status']}); queued instead")

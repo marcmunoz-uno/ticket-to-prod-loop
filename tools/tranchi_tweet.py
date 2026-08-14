@@ -6,15 +6,14 @@ the restarted production service (not at merge; merged != deployed):
 
     python3 tools/tranchi_tweet.py "Saved properties no longer vanish overnight"
 
-Auth: X's posting endpoint requires OAuth 1.0a USER CONTEXT (proven: the
-app-only bearer token gets 403 'Unsupported Authentication'). Four values
-are read from ~/.tranchi/x.env (600 perms, never committed):
+Auth: X's posting endpoint requires USER CONTEXT (proven: the app-only
+bearer token gets 403 'Unsupported Authentication'). Two supported paths,
+tried in order:
 
-    X_CONSUMER_KEY / X_CONSUMER_SECRET     — app keys (already on file)
-    X_ACCESS_TOKEN / X_ACCESS_SECRET       — user-context pair; Marc adds
-                                             these himself from the dev
-                                             portal (Keys and Tokens ->
-                                             Access Token and Secret)
+    1. xurl CLI (OAuth2 PKCE, auto-refreshing) — `xurl auth status` shows
+       the tranchi app with an oauth2 user. Preferred; set up once by Marc.
+    2. OAuth 1.0a env pair — X_CONSUMER_KEY/SECRET plus X_ACCESS_TOKEN/
+       X_ACCESS_SECRET in ~/.tranchi/x.env (600 perms, never committed).
 
 Modes (TRANCHI_TWEET_MODE env, default "queue"):
     queue  — format the tweet, append to ~/.tranchi/pending_tweets.jsonl,
@@ -92,7 +91,47 @@ def oauth1_header(method: str, url: str, body_params: dict, env: dict) -> str:
                                 for k, v in sorted(oauth.items()))
 
 
+def _xurl_authed() -> bool:
+    """True when xurl has any app with an oauth2 user token."""
+    import re
+    import shutil
+    import subprocess
+    if not shutil.which("xurl"):
+        return False
+    try:
+        r = subprocess.run(["xurl", "auth", "status"],
+                           capture_output=True, text=True, timeout=15)
+    except Exception:
+        return False
+    return bool(re.search(r"oauth2:\s+(?!\(none\))\S", r.stdout))
+
+
+def post_via_xurl(text: str) -> dict | None:
+    """Post through the xurl CLI (OAuth2 user context, auto-refresh).
+    Returns None when xurl is unavailable or unauthenticated."""
+    import shutil
+    import subprocess
+    if not shutil.which("xurl"):
+        return None
+    try:
+        r = subprocess.run(["xurl", "post", text], capture_output=True,
+                           text=True, timeout=45)
+    except Exception:
+        return None
+    if r.returncode != 0:
+        return {"posted": False, "status": r.returncode,
+                "response": (r.stderr or r.stdout)[:400]}
+    try:
+        return {"posted": True, "status": 200, "response": json.loads(r.stdout)}
+    except json.JSONDecodeError:
+        return {"posted": False, "status": 0, "response": r.stdout[:400]}
+
+
 def post_tweet(text: str, env: dict) -> dict:
+    """xurl first (OAuth2, maintained tokens); OAuth1 env pair as fallback."""
+    via_xurl = post_via_xurl(text)
+    if via_xurl is not None:
+        return via_xurl
     body = json.dumps({"text": text}).encode()
     req = urllib.request.Request(
         TWEET_URL, data=body, method="POST",
@@ -128,7 +167,8 @@ def main() -> int:
         print("tweet suppressed (TRANCHI_TWEET_MODE=off)")
         return 0
 
-    have_user_ctx = env.get("X_ACCESS_TOKEN") and env.get("X_ACCESS_SECRET")
+    have_user_ctx = (bool(env.get("X_ACCESS_TOKEN") and env.get("X_ACCESS_SECRET"))
+                     or _xurl_authed())
     if mode == "live" and have_user_ctx:
         result = post_tweet(text, env)
         if result["posted"]:

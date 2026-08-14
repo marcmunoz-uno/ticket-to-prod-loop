@@ -44,18 +44,14 @@ TWEET_URL = "https://api.x.com/2/tweets"
 MAX_LEN = 280
 DEDUPE_DAYS = 7
 
-TEMPLATE = "fixed: {note}. verified live in prod."
+TEMPLATE = "🛠️ Fixed: {note}"
 
-# Voice guide (modeled on agent-persona accounts like @Gumclaw):
-#   - lowercase, first person, the watcher speaks for itself
-#   - technically specific: name the mechanism, not the symptom
-#   - dry, honest, no marketing fluff, no hashtag stacks, no emoji spam
-#   - credit the gates, they're the personality: "tests + adversarial review
-#     passed before this touched main"
-#
-# Good:  "fixed: saved properties were vanishing overnight — stale session
-#         cache. verified live in prod."
-# Bad:   "🚀 We're THRILLED to announce an exciting improvement!!!"
+# Voice guide (Marc-approved 2026-08-14):
+#   - fixes: the 🛠️ Fixed template, plain-English user impact
+#   - persona posts: funny is welcome, self-deprecation about the PRODUCT is not
+#   - sometimes post a good deal (no street addresses — zip + numbers + tranchi.ai)
+#   - never tweet anything that makes the product look bad
+#   - don't overthink it
 
 
 def load_env() -> dict:
@@ -69,12 +65,14 @@ def load_env() -> dict:
     return out
 
 
-def format_tweet(note: str) -> str:
+def format_tweet(note: str, persona: bool = False) -> str:
     """One line, template applied, hard-capped at 280 without mid-word cuts.
-    A leading '>' marks freeform persona text — no 'fixed:' wrapper."""
+    persona=True (or a leading '>') means freeform text — no 'fixed:' wrapper.
+    The flag exists because a cron agent forgetting a one-character prefix
+    is a when, not an if."""
     note = " ".join(note.split())  # collapse whitespace/newlines
-    if note.startswith(">"):
-        text = note[1:].strip()
+    if persona or note.startswith(">"):
+        text = note.lstrip(">").strip()
     else:
         text = TEMPLATE.format(note=note)
     if len(text) <= MAX_LEN:
@@ -193,11 +191,13 @@ def log_posted(text: str, tweet_url: str) -> None:
 
 def main() -> int:
     import sys
-    if len(sys.argv) < 2:
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    persona = "--persona" in sys.argv
+    if not args:
         print(__doc__)
         return 2
-    note = sys.argv[1]
-    text = format_tweet(note)
+    note = args[0]
+    text = format_tweet(note, persona=persona)
     mode = os.environ.get("TRANCHI_TWEET_MODE", "queue").lower()
     env = load_env()
 

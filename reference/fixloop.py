@@ -38,7 +38,7 @@ from pathlib import Path, PurePath
 
 CLAUDE = os.environ.get("FIXLOOP_AUTHOR_CLI", "claude")
 CODEX = os.environ.get("FIXLOOP_VERIFIER_CLI", "codex")
-REPO_DIR = Path(__file__).resolve().parents[2]
+REPO_DIR = Path(__file__).resolve().parents[1]
 PROMPTS = REPO_DIR / "prompts"
 
 # Paths the loop must never modify, as glob patterns. Two reasons a path lands
@@ -223,17 +223,36 @@ def _verify(wt: Path, bug_text: str, baseline: CheckResult, after: CheckResult) 
 
 
 def _parse_verdict(text: str) -> dict:
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        return {"verdict": "reject", "reason": "verifier returned no parsable verdict"}
-    try:
-        d = json.loads(text[start:end + 1])
-    except ValueError:
-        return {"verdict": "reject", "reason": "verifier verdict was not valid JSON"}
-    if d.get("verdict") not in ("approve", "reject"):
-        d["verdict"] = "reject"
-        d.setdefault("reason", "verifier omitted a valid verdict")
-    return d
+    # Extract every brace-balanced object and take the FIRST that parses.
+    # A naive first-{-to-last-} slice breaks when the verifier CLI mirrors its
+    # response to stderr (codex CLI >= 0.14x does) — the combined stdout+stderr
+    # then contains two JSON objects back-to-back. Fail-closed still applies:
+    # no candidate that parses as a dict with a valid verdict ever approves.
+    candidates: list[str] = []
+    depth = 0
+    start = -1
+    for i, ch in enumerate(text):
+        if ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and start != -1:
+                candidates.append(text[start:i + 1])
+                start = -1
+    for candidate in candidates:
+        try:
+            d = json.loads(candidate)
+        except ValueError:
+            continue
+        if not isinstance(d, dict):
+            continue
+        if d.get("verdict") not in ("approve", "reject"):
+            d["verdict"] = "reject"
+            d.setdefault("reason", "verifier omitted a valid verdict")
+        return d
+    return {"verdict": "reject", "reason": "verifier returned no parsable verdict"}
 
 
 # ------------------------------------------------------------ merge gate ----

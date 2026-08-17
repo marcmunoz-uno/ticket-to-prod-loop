@@ -199,8 +199,86 @@ Where a real release identifier isn't available, the workable proxy is: record w
 ```
 prompts/fix.md       author SOP — reproduce first, smallest change, untrusted input
 prompts/verify.md    verifier SOP — adversarial, reject-by-default, structured verdict
+prompts/redteam.md   red-team SOP — adversarial probe of the client runtime,
+                    evidence-required findings that feed the fix loop
 reference/           the loop mechanics: worktrees, baseline diffing, merge gate, lock
+reference/client-self-healing.md — the device half: staged updates, rollback,
+                    and how a release-manifest policy (min/force/blocked)
+                    replaces per-device deploys for installed products
+reference/redteam.py red-team runner: scratch worktree → probe → validated
+                    findings → TICKETS.md intake
+scripts/redteam.sh   scheduled red-team runs (OpenClaw cron / launchd / CI)
 ```
+
+**bun-tranchi-product now satisfies the regression gate** — `npm test`
+(vitest, 27 tests) and `npm run check` (tsc) run against the self-healing
+engine, so `fixloop.py` can verify patches on that repo as-is.
+
+## The red-team loop (proactive intake)
+
+Support tickets arrive *after* users break. The red-team finds the failures
+before they do: an adversarial agent probes the client runtime in an isolated
+scratch worktree and files evidence-backed findings (`TICKETS.md`). Each
+finding must carry a deterministic repro and, where testable, a failing
+regression test — same rule as reproduce-before-fixing, applied upstream.
+
+**This is a company-side activity** — it runs on the product owner's machine
+or CI, never on user devices. Users' machines need nothing scheduled: the
+installed agent runs its own on-device health sweep every 24h (quick doctor
+checks + safe auto-repairs, no cron required) and reports the outcomes via
+heartbeat telemetry. The red-team probes *new* failure modes; the on-device
+sweep heals *known* ones on every machine automatically.
+
+```
+red-team probe (scratch worktree) → validated finding (repro + failing test)
+    → TICKETS.md (open) → fix loop (fix.md author → verify.md verifier)
+    → merge gate → release manifest policy → devices self-heal → telemetry
+```
+
+Run once:
+
+```bash
+TRANCHI_PRODUCT_REPO=/path/to/bun-tranchi-product \
+  REDTEAM_CLI=codex \
+  python3 reference/redteam.py --repo /path/to/bun-tranchi-product
+```
+
+Schedule it (OpenClaw cron / launchd / CI):
+
+```bash
+TRANCHI_PRODUCT_REPO=/path/to/bun-tranchi-product ./scripts/redteam.sh
+```
+
+### OpenClaw cron (the Mac's 24/7 scheduler)
+
+Register a job in the OpenClaw cron registry (see `ObsidianVault/Openclaw/Cron
+Schedule & Job Registry.md`). The scheduled turn runs the script with the
+Codex CLI provider:
+
+```text
+Job ID:   tranchi-redteam
+Schedule: daily 6 AM
+Script:   /Users/marcmunoz/ticket-to-prod-loop/scripts/redteam.sh
+Env:      TRANCHI_PRODUCT_REPO=/Users/marcmunoz/Developer/bun-tranchi-product
+          REDTEAM_CLI=codex
+```
+
+Health check (same as every job):
+
+```bash
+tail -20 ~/.openclaw/workspace/memory/cron-ledger.jsonl | grep tranchi-redteam
+```
+
+### launchd / CI
+
+`scripts/redteam.sh` is a plain bash script — point a launchd StartCalendarInterval
+at it, or run it in CI. A GitHub Actions schedule needs the product repo
+accessible to the workflow (it's private), so the local OpenClaw cron is the
+default path.
+
+Findings marked `two_key: true` (auth/payments/data exposure) are flagged for
+a human in the fix loop and never auto-merged. A finding without a repro is
+discarded — an unverifiable report is noise.
 
 The prompts are the portable part. The mechanics assume `git`, a test command, and two CLI agents, and are written to be read rather than dropped in.
 
